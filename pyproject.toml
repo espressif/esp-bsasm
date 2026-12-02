@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
-  { name = "Espressif Systems (Shanghai) CO LTD", email = "espressif@espressif.com" },
+  { name = "Espressif Systems (Shanghai) CO LTD", email = "maoshengrong@espressif.com" },
 ]
 keywords = ["esp32", "espressif", "bitscrambler", "assembler"]
 classifiers = [
@@ -50,22 +50,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+lsp = [
+  # pygls 2.x was a rewrite of the 1.x API; do not promise compatibility
+  # with a future 3.x sight unseen.
+  "pygls>=2.1,<3",
+  # pygls pins lsprotocol to an exact version, so it needs no constraint here.
+  "lsprotocol",
+]
+
+[dependency-groups]
 dev = [
   "czespressif",
 ]
 test = [
   "pytest>=9",
   "pytest-cov>=7",
-  # test_lsp.py exercises the language server, so its runtime deps are
-  # part of the test environment too.
+  # test_lsp.py exercises the language server. Keep these two pins identical
+  # to the `lsp` extra above; a dependency group cannot include an extra of
+  # this same project.
   "pygls>=2.1,<3",
-  "lsprotocol",
-]
-lsp = [
-  # pygls 2.x was a rewrite of the 1.x API; do not promise compatibility
-  # with a future 3.x sight unseen.
-  "pygls>=2.1,<3",
-  # pygls pins lsprotocol to an exact version, so it needs no constraint here.
   "lsprotocol",
 ]
 
@@ -84,6 +87,9 @@ version = { attr = "bsasm.__version__" }
 where = ["src"]
 include = ["bsasm*"]
 
+[tool.setuptools.package-data]
+bsasm = ["py.typed"]
+
 [tool.commitizen]
 name = "czespressif"
 version = "0.2.0"
@@ -94,7 +100,6 @@ version_files = [
   "editors/vscode/package.json:version",
 ]
 
-# The ruff and mypy settings live here (repository-templates/python-project).
 [tool.ruff]
 line-length = 120
 target-version = "py311"
@@ -107,8 +112,10 @@ indent-style = "space"
 docstring-code-format = true
 
 [tool.ruff.lint]
-# F: Pyflakes, E/W: pycodestyle, I: isort, UP: pyupgrade
-select = ["F", "E", "W", "I", "UP"]
+# F: Pyflakes, E/W: pycodestyle, I: isort, UP: pyupgrade,
+# B: flake8-bugbear, SIM: flake8-simplify, PT: flake8-pytest-style,
+# PERF: perflint, RUF: Ruff-specific rules (including unused noqa).
+select = ["F", "E", "W", "I", "UP", "B", "SIM", "PT", "PERF", "RUF"]
 fixable = ["ALL"]
 unfixable = []
 
@@ -116,24 +123,26 @@ unfixable = []
 known-first-party = ["bsasm"]
 known-local-folder = ["bsbin"]
 
-[tool.mypy]
-python_version = "3.11"
-warn_return_any = true
-warn_no_return = true
-warn_unused_configs = true
+[tool.ty.environment]
 # tests/bsbin.py is imported as a top-level module (pytest puts tests/ on sys.path).
-mypy_path = "tests"
-# The generated modules star-import the antlr4 runtime, and the pre-commit
-# environment does not install package dependencies; resolve those names as
-# Any instead of failing.
-ignore_missing_imports = true
+# python-version is inferred automatically from project.requires-python (>=3.11).
+extra-paths = ["tests"]
 
-[[tool.mypy.overrides]]
-# The generated modules do `from antlr4 import *`; without the runtime
-# installed their names cannot be resolved, so opt the machine output out
-# of error reporting entirely.
-module = ["bsasm.generated.*"]
-ignore_errors = true
+[tool.ty.src]
+# ANTLR-generated parser sources are machine output; mirror the ruff exclude.
+exclude = ["src/bsasm/generated"]
+
+[tool.ty.analysis]
+# antlr4-python3-runtime ships without py.typed and has broken inline
+# annotations (e.g. `Parser = None` in ErrorStrategy.py); treat its symbols as
+# Any rather than surfacing upstream runtime bugs.
+replace-imports-with-any = ["antlr4.**"]
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "error"
+unsound-return = "error"
 
 [tool.pytest.ini_options]
 minversion = "8.0"

@@ -12,7 +12,9 @@ Requires the ``lsp`` extra: ``pip install esp-bsasm[lsp]``.
 """
 
 from dataclasses import dataclass
+from typing import TypedDict
 
+from antlr4 import Token
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
 
@@ -48,7 +50,7 @@ class ParsedDocument:
 
     source: str
     diagnostics: list[DocDiagnostic]  # in error order
-    tokens: list  # ANTLR CommonToken list, document order, hidden channel included
+    tokens: list[Token]  # ANTLR CommonToken list, document order, hidden channel included
     statements: list[Statement]  # empty when the syntax is broken
     lut_width: LutWidth | None  # set only when the whole analysis passes
 
@@ -167,7 +169,7 @@ for _token in _CFG_VALUE_TOKENS:
 SEMANTIC_TOKEN_TYPES = ['macro', 'property', 'enumMember', 'variable', 'number', 'comment', 'operator', 'function']
 
 
-def _semantic_kind(token) -> str | None:  # noqa: ANN001 - ANTLR token
+def _semantic_kind(token: Token) -> str | None:
     return _TOKEN_KINDS.get(token.type)
 
 
@@ -177,7 +179,7 @@ def semantic_tokens(source: str) -> list[tuple[int, int, int, str]]:
     Line and column are 0-based, matching the LSP wire format.
     """
     doc = parse_document(source)
-    result = []
+    result: list[tuple[int, int, int, str]] = []
     for token in doc.tokens:
         kind = _semantic_kind(token)
         if kind is None:
@@ -288,7 +290,7 @@ def hover(source: str, line: int, character: int) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _token_at(tokens: list, line: int, character: int, *, at_end: bool = False):
+def _token_at(tokens: list[Token], line: int, character: int, *, at_end: bool = False) -> Token | None:
     """The ANTLR token covering ``(line, character)``, both 0-based.
 
     When ``at_end`` is True, a cursor sitting just after a token (the usual
@@ -335,9 +337,9 @@ def _label_name_at(doc: ParsedDocument, line: int, character: int) -> str:
     return ''
 
 
-def _label_usages(statements: list) -> list[tuple[str, int, int, int]]:
+def _label_usages(statements: list[Statement]) -> list[tuple[str, int, int, int]]:
     """All jump targets as (name, line, column, length), 0-based."""
-    result = []
+    result: list[tuple[str, int, int, int]] = []
     for st in statements:
         if not isinstance(st, BundleStmt):
             continue
@@ -348,7 +350,7 @@ def _label_usages(statements: list) -> list[tuple[str, int, int, int]]:
     return result
 
 
-def _label_definitions(statements: list) -> list[tuple[str, int, int, int]]:
+def _label_definitions(statements: list[Statement]) -> list[tuple[str, int, int, int]]:
     """All label definitions as (name, line, column, length), 0-based."""
     return [
         (st.name.lower(), st.location.line - 1, st.location.column - 1, len(st.name))
@@ -357,7 +359,13 @@ def _label_definitions(statements: list) -> list[tuple[str, int, int, int]]:
     ]
 
 
-def symbols(source: str) -> list[dict]:
+class _SymbolEntry(TypedDict):
+    name: str
+    kind: str
+    location: tuple[int, int, int]
+
+
+def symbols(source: str) -> list[_SymbolEntry]:
     """Document symbols: one entry per label (the program's outline)."""
     doc = parse_document(source)
     return [
@@ -414,15 +422,21 @@ def _keyword_spelling(token_type: int) -> str:
     return name.lower()
 
 
-def _mnemonic_items() -> list[dict]:
+class _CompletionEntry(TypedDict):
+    label: str
+    kind: str
+    detail: str
+
+
+def _mnemonic_items() -> list[_CompletionEntry]:
     return [{'label': _keyword_spelling(t), 'kind': 'keyword', 'detail': 'instruction'} for t in _MNEMONIC_TOKENS]
 
 
-def _cfg_key_items() -> list[dict]:
+def _cfg_key_items() -> list[_CompletionEntry]:
     return [{'label': _keyword_spelling(t), 'kind': 'keyword', 'detail': 'cfg key'} for t in _CFG_KEY_TOKENS]
 
 
-def _source_items(lut_width: LutWidth | None) -> list[dict]:
+def _source_items(lut_width: LutWidth | None) -> list[_CompletionEntry]:
     """Every mux-source spelling, including ``+a`` where it is legal.
 
     Source names come from :func:`bsasm.sema.source_spellings`, so the list
@@ -430,7 +444,7 @@ def _source_items(lut_width: LutWidth | None) -> list[dict]:
     depend on ``cfg lut_width_bits``: when the document parses, ``lut_width``
     filters them exactly; otherwise all 32 are offered without relative forms.
     """
-    items = []
+    items: list[_CompletionEntry] = []
     for src in source_spellings():
         if src.lut_index is not None:
             if lut_width is not None and src.lut_index >= int(lut_width):
@@ -507,7 +521,7 @@ def _completion_context(doc: ParsedDocument, line: int, character: int) -> tuple
     return 'none', None
 
 
-def completions_at(doc: ParsedDocument, line: int, character: int) -> list[dict]:
+def completions_at(doc: ParsedDocument, line: int, character: int) -> list[_CompletionEntry]:
     """Completion items appropriate for the cursor position in ``doc``.
 
     Never offers every category at once: after ``cfg`` only cfg keys appear,
@@ -538,6 +552,7 @@ def completions_at(doc: ParsedDocument, line: int, character: int) -> list[dict]
 # The LSP server itself. The pure functions above carry all the logic and
 # are unit-tested directly; these handlers are thin LSP adapters.
 # ---------------------------------------------------------------------------
+
 
 server = LanguageServer(name='bsasm-language-server', version=__version__)
 

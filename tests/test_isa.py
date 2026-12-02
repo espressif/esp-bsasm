@@ -10,6 +10,8 @@ pin agreement with ESP-IDF's assembler; the bit-layout checks pin agreement
 with the hardware documentation.
 """
 
+from types import MappingProxyType
+
 from bsasm import assemble, encode, encoder, isa, lsp, sema
 from bsasm.isa import INPUTS
 from bsasm.model import LutWidth, OpcodeKind, Width
@@ -35,15 +37,35 @@ def test_modules_share_one_copy_of_each_table() -> None:
     assert lsp.CFG_VALUES is isa.CFG_VALUES
 
 
+def test_isa_tables_are_read_only() -> None:
+    for table in (
+        isa.OPCODE_BASES,
+        isa.LUT_STARTS,
+        isa.PREFETCH_VALUES,
+        isa.LUT_WIDTH_VALUES,
+        isa.LOOP_ENDS_ON_VALUES,
+        isa.LUT_MINMAX,
+        isa.LUT_MAX_VALUES,
+        isa.OPTIONAL_OPCODES,
+        isa.CFG_VALUES,
+    ):
+        assert isinstance(table, MappingProxyType)
+
+
 def test_mux_source_table_layout() -> None:
     assert len(isa.INPUTS) == 128
-    assert isa.INPUTS[0] == '0' and isa.INPUTS[31] == '31'
+    assert isa.INPUTS[0] == '0'
+    assert isa.INPUTS[31] == '31'
     assert all(name == '' for name in isa.INPUTS[32:64])
-    assert isa.INPUTS[94] == 'l' and isa.INPUTS[95] == 'h'
-    assert isa.INPUTS[96] == 'o0' and isa.INPUTS[127] == 'o31'
+    assert isa.INPUTS[94] == 'l'
+    assert isa.INPUTS[95] == 'h'
+    assert isa.INPUTS[96] == 'o0'
+    assert isa.INPUTS[127] == 'o31'
     assert len(isa.INPUTS_CTRSEL_SET) == 32
-    assert isa.INPUTS_CTRSEL_CLR[0] == '32' and isa.INPUTS_CTRSEL_CLR[-1] == '63'
-    assert isa.INPUT_LUT_BITS[0] == 'l0' and isa.INPUT_LUT_BITS[-1] == 'l31'
+    assert isa.INPUTS_CTRSEL_CLR[0] == '32'
+    assert isa.INPUTS_CTRSEL_CLR[-1] == '63'
+    assert isa.INPUT_LUT_BITS[0] == 'l0'
+    assert isa.INPUT_LUT_BITS[-1] == 'l31'
     assert isa.LUT_STARTS == {LutWidth.BITS8: 24, LutWidth.BITS16: 16, LutWidth.BITS32: 0}
     assert isa.DEFAULT_LOW_INPUT == 94
 
@@ -71,7 +93,7 @@ def test_cfg_and_numeric_domains() -> None:
     assert isa.TRAILING_BYTES_MAX == 8191
     assert isa.VALID_WIDTHS == (Width.ZERO, Width.EIGHT, Width.SIXTEEN, Width.THIRTYTWO)
     assert isa.OPTIONAL_OPCODES == {OpcodeKind.ADDCTI: 'addcti'}
-    assert isa.OPTIONAL_INSTRUCTION_GROUPS == frozenset(isa.OPTIONAL_OPCODES.values())
+    assert frozenset(isa.OPTIONAL_OPCODES.values()) == isa.OPTIONAL_INSTRUCTION_GROUPS
     assert set(isa.CFG_VALUES) == {
         'prefetch',
         'trailing_bytes',

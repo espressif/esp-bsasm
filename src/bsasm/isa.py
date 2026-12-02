@@ -24,6 +24,10 @@ Every consumer imports these objects directly - no copies and no private-name
 aliases. ``tests/test_isa.py`` pins both the values and that single ownership.
 """
 
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Final
+
 from bsasm.model import LoopEndsOn, LutWidth, OpcodeKind, Width
 
 # ---------------------------------------------------------------------------
@@ -32,27 +36,29 @@ from bsasm.model import LoopEndsOn, LutWidth, OpcodeKind, Width
 
 # Increase BITSCRAMBLER_BINARY_VER if the on-disk format ever changes
 # incompatibly; BITSCRAMBLER_HW_REV names the hardware revision we expect.
-BITSCRAMBLER_BINARY_VER = 1
-BITSCRAMBLER_HW_REV = 0
+BITSCRAMBLER_BINARY_VER: Final = 1
+BITSCRAMBLER_HW_REV: Final = 0
 
-HEADER_FMT = '<BBBBHBBHBB'
-HEADER_LEN_WORDS = 3
-INSTRUCTION_BITS = 257
-INSTRUCTION_PAD_BITS = 31  # pad to 36 bytes = 9 32-bit words
+HEADER_FMT: Final = '<BBBBHBBHBB'
+HEADER_LEN_WORDS: Final = 3
+INSTRUCTION_BITS: Final = 257
+INSTRUCTION_PAD_BITS: Final = 31  # pad to 36 bytes = 9 32-bit words
 
 # Mux inputs the program never route default to the fixed-low source ('l').
-DEFAULT_LOW_INPUT = 94  # the 'l' input
+DEFAULT_LOW_INPUT: Final = 94  # the 'l' input
 
 # Opcode base patterns (bits 16 upward), see the TRM opcode table.
-OPCODE_BASES = {
-    OpcodeKind.ADD: 0x0000000,
-    OpcodeKind.IF: 0x0010000,
-    OpcodeKind.IFN: 0x0020000,
-    OpcodeKind.LDCTD: 0x0030000,
-    OpcodeKind.LDCTI: 0x0040000,
-    OpcodeKind.ADDCTI: 0x0050000,
-    OpcodeKind.LOOP: 0x2000000,
-}
+OPCODE_BASES: Final[Mapping[OpcodeKind, int]] = MappingProxyType(
+    {
+        OpcodeKind.ADD: 0x0000000,
+        OpcodeKind.IF: 0x0010000,
+        OpcodeKind.IFN: 0x0020000,
+        OpcodeKind.LDCTD: 0x0030000,
+        OpcodeKind.LDCTI: 0x0040000,
+        OpcodeKind.ADDCTI: 0x0050000,
+        OpcodeKind.LOOP: 0x2000000,
+    }
+)
 
 # ---------------------------------------------------------------------------
 # Mux source table (CTL_MUX_SEL values), see the TRM mux source table
@@ -62,7 +68,7 @@ OPCODE_BASES = {
 # the counters and the LUT output by ctrsel/lutsel: a bare '+a' operand parses
 # to the empty name and lands on input 32, exactly as in the original assembler.
 # fmt: off
-INPUTS = (
+INPUTS: Final[tuple[str, ...]] = (
     *tuple(str(i) for i in range(32)),   # 0..31: input FIFO register (reg_mem0)
     *([''] * 32),                        # 32..63: multiplexed region
     'bl<=o0', 'bl>o0', 'bl=o0', 'bl<=o8', 'bl>o8', 'bl=o8', 'bl<=o16', 'bl>o16',
@@ -72,12 +78,14 @@ INPUTS = (
     *tuple(f'o{i}' for i in range(32)),  # 96..127: previous output register
 )
 # fmt: on
-INPUTS_CTRSEL_SET = tuple(f'a{i}' for i in range(16)) + tuple(f'b{i}' for i in range(16))
-INPUTS_CTRSEL_CLR = tuple(str(i) for i in range(32, 64))
-INPUT_LUT_BITS = tuple(f'l{i}' for i in range(32))
+INPUTS_CTRSEL_SET: Final[tuple[str, ...]] = tuple(f'a{i}' for i in range(16)) + tuple(f'b{i}' for i in range(16))
+INPUTS_CTRSEL_CLR: Final[tuple[str, ...]] = tuple(str(i) for i in range(32, 64))
+INPUT_LUT_BITS: Final[tuple[str, ...]] = tuple(f'l{i}' for i in range(32))
 
 # Where in the multiplexed region the LUT outputs live, per LUT width.
-LUT_STARTS = {LutWidth.BITS8: 24, LutWidth.BITS16: 16, LutWidth.BITS32: 0}
+LUT_STARTS: Final[Mapping[LutWidth, int]] = MappingProxyType(
+    {LutWidth.BITS8: 24, LutWidth.BITS16: 16, LutWidth.BITS32: 0}
+)
 
 # ---------------------------------------------------------------------------
 # cfg / numeric domains
@@ -86,50 +94,62 @@ LUT_STARTS = {LutWidth.BITS8: 24, LutWidth.BITS16: 16, LutWidth.BITS32: 0}
 # Allowed value spellings and ranges, as in the original assembler's
 # meta_inst_defs. 'cfg' value spellings are matched as strings, so '08' is
 # rejected just like before.
-PREFETCH_VALUES = {'true': True, 'false': False, '1': True, '0': False}
-LUT_WIDTH_VALUES = {'8': LutWidth.BITS8, '16': LutWidth.BITS16, '32': LutWidth.BITS32}
-LOOP_ENDS_ON_VALUES = {'equal': LoopEndsOn.EQUAL, 'equal_or_greater': LoopEndsOn.EQUAL_OR_GREATER}
+PREFETCH_VALUES: Final[Mapping[str, bool]] = MappingProxyType({'true': True, 'false': False, '1': True, '0': False})
+LUT_WIDTH_VALUES: Final[Mapping[str, LutWidth]] = MappingProxyType(
+    {'8': LutWidth.BITS8, '16': LutWidth.BITS16, '32': LutWidth.BITS32}
+)
+LOOP_ENDS_ON_VALUES: Final[Mapping[str, LoopEndsOn]] = MappingProxyType(
+    {'equal': LoopEndsOn.EQUAL, 'equal_or_greater': LoopEndsOn.EQUAL_OR_GREATER}
+)
 
 # Range of a single LUT value, per LUT width. (The 16-bit maximum was
 # 65537 in the original assembler, letting 65536/65537 wrap around to 0/1.)
-LUT_MINMAX = {
-    LutWidth.BITS8: (-128, 255),
-    LutWidth.BITS16: (-32768, 65535),
-    LutWidth.BITS32: (-2147483648, 4294967295),
-}
+LUT_MINMAX: Final[Mapping[LutWidth, tuple[int, int]]] = MappingProxyType(
+    {
+        LutWidth.BITS8: (-128, 255),
+        LutWidth.BITS16: (-32768, 65535),
+        LutWidth.BITS32: (-2147483648, 4294967295),
+    }
+)
 
 # The header stores the LUT length as an unsigned 16-bit *word* count, and a
 # word holds 4/2/1 values at 8/16/32-bit widths. More values than this would
 # overflow struct.pack instead of producing a clean diagnostic.
-LUT_MAX_VALUES = {
-    LutWidth.BITS8: 4 * 0xFFFF,
-    LutWidth.BITS16: 2 * 0xFFFF,
-    LutWidth.BITS32: 0xFFFF,
-}
+LUT_MAX_VALUES: Final[Mapping[LutWidth, int]] = MappingProxyType(
+    {
+        LutWidth.BITS8: 4 * 0xFFFF,
+        LutWidth.BITS16: 2 * 0xFFFF,
+        LutWidth.BITS32: 0xFFFF,
+    }
+)
 
 # 'trailing_bytes' is stored in the header as trailing *bits* in a 16-bit
 # field, so 8191 bytes (65528 bits) is the largest value that fits. (The
 # original accepted 8192 and crashed inside struct.pack.)
-TRAILING_BYTES_MAX = 8191
+TRAILING_BYTES_MAX: Final = 8191
 
-VALID_WIDTHS = (Width.ZERO, Width.EIGHT, Width.SIXTEEN, Width.THIRTYTWO)
+VALID_WIDTHS: Final[tuple[Width, ...]] = (Width.ZERO, Width.EIGHT, Width.SIXTEEN, Width.THIRTYTWO)
 
 # Optional opcodes, keyed by opcode and valued by the name a caller passes to
 # enable that family of mnemonics (CLI: ``--enable-extra-inst``; API:
 # ``enabled_extra_inst``). Several opcodes may share one name. By
 # default nothing is enabled; the caller passes the names its target supports.
-OPTIONAL_OPCODES: dict[OpcodeKind, str] = {
-    OpcodeKind.ADDCTI: 'addcti',
-}
-OPTIONAL_INSTRUCTION_GROUPS: frozenset[str] = frozenset(OPTIONAL_OPCODES.values())
+OPTIONAL_OPCODES: Final[Mapping[OpcodeKind, str]] = MappingProxyType(
+    {
+        OpcodeKind.ADDCTI: 'addcti',
+    }
+)
+OPTIONAL_INSTRUCTION_GROUPS: Final[frozenset[str]] = frozenset(OPTIONAL_OPCODES.values())
 
 # Candidate value spellings offered by the editor after each cfg key.
 # ``trailing_bytes`` takes an arbitrary integer, so nothing is enumerable.
 # The keys are cross-checked against the grammar's cfg tokens in the tests.
-CFG_VALUES: dict[str, tuple[str, ...]] = {
-    'prefetch': ('true', 'false', '1', '0'),
-    'trailing_bytes': (),
-    'eof_on': ('upstream', 'downstream'),
-    'lut_width_bits': ('8', '16', '32'),
-    'loop_ends_on': ('equal', 'equal_or_greater'),
-}
+CFG_VALUES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        'prefetch': ('true', 'false', '1', '0'),
+        'trailing_bytes': (),
+        'eof_on': ('upstream', 'downstream'),
+        'lut_width_bits': ('8', '16', '32'),
+        'loop_ends_on': ('equal', 'equal_or_greater'),
+    }
+)

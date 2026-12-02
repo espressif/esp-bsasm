@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from bsasm.errors import Location
 
@@ -273,26 +273,56 @@ class MuxSource:
     rel_addr: bool | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class Opcode:
-    """A control-flow opcode of an instruction."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CounterImmOp:
+    """Counter arithmetic or load with a 16-bit immediate: ADD, LDCTD."""
 
-    kind: OpcodeKind
+    kind: Literal[OpcodeKind.ADD, OpcodeKind.LDCTD]
     location: Location
-    counter: CounterSel | None = None
-    halves: Halves | None = None
-    # Immediate value: ctr_add for ADD, ctr_set for LDCTD, end_val for LOOP.
-    # None for IF/IFN/LDCTI/ADDCTI which carry no immediate.
-    value: int | None = None
-    # Signed 5-bit counter increment of a LOOP opcode.
-    ctr_add: int | None = None
-    target_ip: int | None = None  # resolved instruction index, 0..7
-    cond_source: MuxSource | None = None  # IF/IFN only
+    counter: CounterSel
+    halves: Halves
+    value: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CounterMuxOp:
+    """Counter load or add from the instruction's mux output: LDCTI, ADDCTI."""
+
+    kind: Literal[OpcodeKind.LDCTI, OpcodeKind.ADDCTI]
+    location: Location
+    counter: CounterSel
+    halves: Halves
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JumpOp:
+    """Conditional jump on a mux source: IF, IFN (and JMP lowered to IF on 'h')."""
+
+    kind: Literal[OpcodeKind.IF, OpcodeKind.IFN]
+    location: Location
+    cond_source: MuxSource
+    target_ip: int  # resolved instruction index, 0..7
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoopOp:
+    """Hardware loop: LOOPA / LOOPB."""
+
+    kind: Literal[OpcodeKind.LOOP] = OpcodeKind.LOOP
+    location: Location
+    counter: CounterSel
+    end_val: int
+    ctr_add: int  # signed 5-bit counter increment, masked to 0..31
+    target_ip: int  # resolved instruction index, 0..7
+
+
+# Union of the four classes above. Match on the class to read operands.
+Opcode = CounterImmOp | CounterMuxOp | JumpOp | LoopOp
 
 
 # Pseudo-slot used when walking all sources of one instruction: output bits
 # 0..31 plus the IF/IFN condition. The condition is packed into the opcode
-# src field, not a CTL_MUX_SEL field, and is stored on Opcode.cond_source
+# src field, not a CTL_MUX_SEL field, and is stored on JumpOp.cond_source
 # rather than Instruction.mux.
 COND_MUX_SLOT = 32
 
@@ -310,18 +340,24 @@ def _readonly(mapping: Mapping[Any, Any]) -> Mapping[Any, Any]:
 def mux_with_condition(mux: Mapping[int, MuxSource], op: Opcode | None) -> dict[int, MuxSource]:
     """Output-bit routing plus the IF/IFN condition at :data:`COND_MUX_SLOT`."""
     routed = dict(mux)
-    if op is not None and op.cond_source is not None:
+    if isinstance(op, JumpOp):
         routed[COND_MUX_SLOT] = op.cond_source
     return routed
 
 
 @dataclass(frozen=True, slots=True)
 class Instruction:
-    """One 257-bit instruction: opcode, mux routing and FIFO widths."""
+    """One 257-bit instruction: opcode, mux routing and FIFO widths.
+
+    ``op`` is ``None`` or one of :class:`CounterImmOp`, :class:`CounterMuxOp`,
+    :class:`JumpOp` or :class:`LoopOp`. Each variant carries only the operands
+    that opcode uses, so callers match on the class instead of testing
+    optional fields.
+    """
 
     location: Location
     # Output-bit routing, keyed 0..31. The IF/IFN condition is
-    # Opcode.cond_source, not an extra key in this mapping.
+    # JumpOp.cond_source, not an extra key in this mapping.
     mux: Mapping[int, MuxSource] = field(default_factory=dict)
     read: Width = Width.ZERO
     write: Width = Width.ZERO

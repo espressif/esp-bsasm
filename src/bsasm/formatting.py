@@ -201,10 +201,7 @@ def _render_line(line: _Line, options: FormatOptions, is_continuation: bool, is_
     # meta statements live at column zero even when an instruction shares the
     # line ('main: set 0 1'); a line led by an instruction is instruction-block
     # text, even when a label trails it ('set 0 1 done:').
-    if _stays_at_column_zero(line.statement):
-        indent = ''
-    else:
-        indent = options.indent
+    indent = '' if _stays_at_column_zero(line.statement) else options.indent
 
     text = indent + line.code
     if line.comment is not None:
@@ -257,7 +254,7 @@ def format_source(source: str, options: FormatOptions | None = None) -> str:
     # paragraphs.
     multiline = {
         index
-        for index, ((start, end), statement) in enumerate(zip(spans, statements))
+        for index, ((start, end), statement) in enumerate(zip(spans, statements, strict=True))
         if end > start and isinstance(statement, BundleStmt)
     }
     # A label is the header of the bundle that follows it; never put a

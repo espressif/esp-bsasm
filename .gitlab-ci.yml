@@ -96,7 +96,7 @@ vscode_extension:
     paths: [$CI_PROJECT_DIR/.cache/pip]
   before_script:
     - python -m pip install --upgrade pip
-    - python -m pip install -e ".[test]"
+    - python -m pip install -e . --group test
   artifacts:
     when: always
     expire_in: 7 days

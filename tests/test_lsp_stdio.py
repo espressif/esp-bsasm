@@ -8,6 +8,7 @@ so protocol-level mistakes (wrong params types, misframed replies) fail
 here instead of only in an editor.
 """
 
+import contextlib
 import json
 import queue
 import subprocess
@@ -15,7 +16,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import pytest
 
@@ -42,11 +43,13 @@ class Server:
         stdin = self.process.stdin
         stdout = self.process.stdout
         stderr = self.process.stderr
-        assert stdin is not None and stdout is not None and stderr is not None
+        assert stdin is not None
+        assert stdout is not None
+        assert stderr is not None
         self.stdin: IO[bytes] = stdin
         self.stdout: IO[bytes] = stdout
         self.stderr: IO[bytes] = stderr
-        self.messages: queue.Queue[dict] = queue.Queue()
+        self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
         self.stderr_lines: list[str] = []
         self._threads = [
             threading.Thread(target=self._drain_stderr, daemon=True),
@@ -68,32 +71,31 @@ class Server:
                 length = int(line.split(b':', 1)[1])
                 while self.stdout.readline() not in (b'\r\n', b'\n'):
                     pass  # skip remaining headers (Content-Type etc.)
-                message: dict = json.loads(self.stdout.read(length))
+                message: dict[str, Any] = json.loads(self.stdout.read(length))
                 self.messages.put(message)
 
-    def send(self, message: dict) -> None:
+    def send(self, message: dict[str, Any]) -> None:
         body = json.dumps(message).encode()
         self.stdin.write(f'Content-Length: {len(body)}\r\n\r\n'.encode() + body)
         self.stdin.flush()
 
-    def request(self, req_id: int, method: str, params: dict) -> dict:
+    def request(self, req_id: int, method: str, params: dict[str, Any]) -> Any:
         self.send({'jsonrpc': '2.0', 'id': req_id, 'method': method, 'params': params})
         while True:
-            message: dict = self.messages.get(timeout=START_TIMEOUT)
+            message: dict[str, Any] = self.messages.get(timeout=START_TIMEOUT)
             if message.get('id') == req_id:
                 assert 'error' not in message, f'{method} errored: {message["error"]}'
-                result: dict = message['result']
-                return result
+                return message['result']
             self.messages.put(message)  # keep notifications for wait_diagnostics
 
-    def notify(self, method: str, params: dict) -> None:
+    def notify(self, method: str, params: dict[str, Any]) -> None:
         self.send({'jsonrpc': '2.0', 'method': method, 'params': params})
 
-    def wait_diagnostics(self) -> dict:
+    def wait_diagnostics(self) -> dict[str, Any]:
         while True:
-            message: dict = self.messages.get(timeout=START_TIMEOUT)
+            message: dict[str, Any] = self.messages.get(timeout=START_TIMEOUT)
             if message.get('method') == 'textDocument/publishDiagnostics':
-                params: dict = message['params']
+                params: dict[str, Any] = message['params']
                 return params
 
     def close(self) -> None:
@@ -109,10 +111,8 @@ class Server:
         for thread in self._threads:
             thread.join(timeout=5)
         for stream in (self.stdout, self.stderr):
-            try:
+            with contextlib.suppress(OSError):
                 stream.close()
-            except OSError:
-                pass
 
 
 @pytest.fixture

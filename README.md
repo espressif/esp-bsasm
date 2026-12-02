@@ -12,22 +12,29 @@ From PyPI, for command-line and library use:
 python -m pip install esp-bsasm
 ```
 
-Optional dependency groups:
+Optional extras (installable from PyPI):
 
 | Extra | Contents | Install |
 | --- | --- | --- |
-| `test` | pytest, pytest-cov, and the language-server extras (so LSP tests run) | `pip install "esp-bsasm[test]"` |
 | `lsp` | pygls and lsprotocol for the language server | `pip install "esp-bsasm[lsp]"` |
-| `dev` | commitizen (Espressif rules) for version bumps and changelogs | `pip install "esp-bsasm[dev]"` |
+
+Development dependency groups (PEP 735, in a source checkout):
+
+| Group | Contents | Install |
+| --- | --- | --- |
+| `test` | pytest, pytest-cov, and the language-server deps (so LSP tests run) | `pip install -e . --group test` |
+| `dev` | commitizen (Espressif rules) for version bumps and changelogs | `pip install -e . --group dev` |
+
+`--group` requires pip 25.1 or newer.
 
 ### Installing from a source checkout
 
-Clone the repository and install in editable mode with the extras you need:
+Clone the repository and install in editable mode with the extras or groups you need:
 
 ```console
 git clone <this repository>
 cd esp-bsasm
-python -m pip install -e ".[test,lsp]"
+python -m pip install -e ".[lsp]" --group test
 ```
 
 A plain `pip install -e .` (no extras) is enough for the command line and the Python API. Editable mode points the installation at your working tree, so code and grammar changes take effect without reinstalling.
@@ -140,10 +147,10 @@ For the language reference, BitScrambler programming model, and binary format, s
 
 ## Development
 
-Set up a development environment once:
+Set up a development environment once (`--group` requires pip 25.1 or newer):
 
 ```console
-python -m pip install -e ".[test,dev]"
+python -m pip install -e . --group test --group dev
 pre-commit install
 ```
 

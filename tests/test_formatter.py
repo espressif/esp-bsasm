@@ -196,7 +196,7 @@ def test_format_options_control_indent_and_comment_column() -> None:
     assert format_source(source, FormatOptions(indent_width=2)) == 'main:\n  write 8       # note\n'
     assert format_source(source, FormatOptions(comment_column=20)) == 'main:\n    write 8         # note\n'
     assert format_source(source, FormatOptions(use_tabs=True)) == 'main:\n\twrite 8                     # note\n'
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='indent_width must be positive'):
         FormatOptions(indent_width=0)
 
 
@@ -271,7 +271,8 @@ def test_cli_diff_does_not_write(tmp_path: Path) -> None:
     result = CliRunner().invoke(main, ['format', '--diff', str(source)])
 
     assert result.exit_code == 0, result.output
-    assert '--- ' in result.output and '+++ ' in result.output
+    assert '--- ' in result.output
+    assert '+++ ' in result.output
     assert '-write' in result.output
     assert '+    write 8' in result.output
     assert source.read_text(encoding='utf-8') == original

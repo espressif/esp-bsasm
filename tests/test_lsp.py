@@ -4,6 +4,8 @@
 
 import pytest
 from lsprotocol import types
+from pygls.lsp.server import LanguageServer
+from pygls.workspace import TextDocument, Workspace
 
 from bsasm import lsp
 from bsasm.lsp import completions_at, definition, hover, parse_document, references, semantic_tokens, symbols
@@ -228,7 +230,7 @@ def test_completion_after_cfg_offers_only_cfg_keys() -> None:
 
 
 @pytest.mark.parametrize(
-    'key,expected',
+    ('key', 'expected'),
     [
         ('prefetch', {'true', 'false', '1', '0'}),
         ('eof_on', {'upstream', 'downstream'}),
@@ -244,7 +246,7 @@ def test_completion_after_cfg_key_offers_only_its_values(key: str, expected: set
 
 
 @pytest.mark.parametrize(
-    'line,column,expected,absent',
+    ('line', 'column', 'expected', 'absent'),
     [
         ('cfg pref\n', 9, {'prefetch'}, {'true'}),  # still typing a key
         ('cfg prefetch\n', 12, {'true', 'false', '1', '0'}, {'prefetch'}),  # full key, no space yet
@@ -298,7 +300,7 @@ def test_completion_sources_follow_cfg_lut_width() -> None:
 
 
 @pytest.mark.parametrize(
-    'source,line,column,expected',
+    ('source', 'line', 'column', 'expected'),
     [
         ('main:\n    nop\nother:\n    jmp \n', 3, 8, {'main', 'other'}),
         ('main:\n    if h \n', 1, 9, {'main'}),
@@ -333,32 +335,49 @@ def test_completion_in_comment_and_after_lut_is_empty() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Handlers (pygls dispatch; test_lsp_stdio.py drives the real server)
+# Handlers. The subclass records notifications instead of writing them to a
+# transport. test_lsp_stdio.py drives a real server over stdio.
 # ---------------------------------------------------------------------------
 
 
-class _FakeDocument:
-    """Just enough of a TextDocumentItem for the handlers in bsasm.lsp."""
+class _RecordingDocument(TextDocument):
+    """Document text for handler tests. Assign ``source`` to change it."""
 
     def __init__(self, source: str) -> None:
-        self.source = source
+        super().__init__('file:///t.bsasm', source=source)
+        self._text = source
+
+    @property
+    def source(self) -> str:
+        return self._text
+
+    @source.setter
+    def source(self, value: str) -> None:
+        self._text = value
 
 
-class _FakeWorkspace:
+class _RecordingWorkspace(Workspace):
     def __init__(self, source: str) -> None:
-        self.document = _FakeDocument(source)
+        super().__init__(None)
+        self.document = _RecordingDocument(source)
 
-    def get_text_document(self, uri: str) -> _FakeDocument:
+    def get_text_document(self, doc_uri: str) -> _RecordingDocument:
+        # The handlers pass the document URI. This fixture holds one document.
         return self.document
 
 
-class _FakeLanguageServer:
-    """Records published diagnostics against a mutable workspace document."""
+class _RecordingServer(LanguageServer):
+    """Records diagnostics and log messages against one workspace document."""
 
     def __init__(self, source: str) -> None:
-        self.workspace = _FakeWorkspace(source)
+        super().__init__('bsasm-test', '0')
+        self._workspace = _RecordingWorkspace(source)
         self.published: list[types.PublishDiagnosticsParams] = []
         self.logs: list[str] = []
+
+    @property
+    def workspace(self) -> _RecordingWorkspace:
+        return self._workspace
 
     def text_document_publish_diagnostics(self, params: types.PublishDiagnosticsParams) -> None:
         self.published.append(params)
@@ -368,7 +387,7 @@ class _FakeLanguageServer:
 
 
 def test_did_open_publishes_diagnostics() -> None:
-    ls = _FakeLanguageServer(PROGRAM)
+    ls = _RecordingServer(PROGRAM)
     lsp.did_open(
         ls,
         types.DidOpenTextDocumentParams(
@@ -380,7 +399,7 @@ def test_did_open_publishes_diagnostics() -> None:
 
 
 def test_did_open_publishes_semantic_errors() -> None:
-    ls = _FakeLanguageServer('jmp nowhere\n')
+    ls = _RecordingServer('jmp nowhere\n')
     lsp.did_open(
         ls,
         types.DidOpenTextDocumentParams(
@@ -395,7 +414,7 @@ def test_did_open_publishes_semantic_errors() -> None:
 def test_did_open_publishes_related_information() -> None:
     # Conflicting sources have a second location: the editor shows it as
     # related information.
-    ls = _FakeLanguageServer('set 0 a0, set 1 32\n')
+    ls = _RecordingServer('set 0 a0, set 1 32\n')
     lsp.did_open(
         ls,
         types.DidOpenTextDocumentParams(
@@ -413,7 +432,7 @@ def test_on_hover_returns_none_outside_keywords() -> None:
     # A number token has no hover documentation.
     assert (
         lsp.on_hover(
-            _FakeLanguageServer('main:\n    write 8\n'),
+            _RecordingServer('main:\n    write 8\n'),
             types.HoverParams(
                 text_document=types.TextDocumentIdentifier(uri='u'),
                 position=types.Position(line=1, character=9),
@@ -426,7 +445,7 @@ def test_on_hover_returns_none_outside_keywords() -> None:
 def test_on_definition_returns_none_for_non_labels() -> None:
     assert (
         lsp.on_definition(
-            _FakeLanguageServer('main:\n    write 8\n'),
+            _RecordingServer('main:\n    write 8\n'),
             types.DefinitionParams(
                 text_document=types.TextDocumentIdentifier(uri='u'),
                 position=types.Position(line=1, character=9),
@@ -437,7 +456,7 @@ def test_on_definition_returns_none_for_non_labels() -> None:
 
 
 def test_did_change_and_did_save_republish() -> None:
-    ls = _FakeLanguageServer(PROGRAM)
+    ls = _RecordingServer(PROGRAM)
     lsp.did_change(
         ls,
         types.DidChangeTextDocumentParams(
@@ -464,7 +483,7 @@ def test_did_change_and_did_save_republish() -> None:
 
 def test_semantic_tokens_full_returns_delta_encoded_data() -> None:
     result = lsp.semantic_tokens_full(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.SemanticTokensParams(text_document=types.TextDocumentIdentifier(uri='u')),
     )
     assert result.data  # LSP wire format: delta-encoded [line, char, length, type, modifiers]
@@ -472,7 +491,7 @@ def test_semantic_tokens_full_returns_delta_encoded_data() -> None:
 
 def test_document_symbols_lists_labels() -> None:
     result = lsp.document_symbols(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.DocumentSymbolParams(text_document=types.TextDocumentIdentifier(uri='u')),
     )
     assert [
@@ -484,7 +503,7 @@ def test_document_symbols_lists_labels() -> None:
 def test_on_hover_returns_docs_for_keywords() -> None:
     token = next(t for t in parse_document(PROGRAM).tokens if lsp._HOVER_DOCS.get(t.type))
     hover = lsp.on_hover(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.HoverParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             position=types.Position(line=token.line - 1, character=token.column),
@@ -497,7 +516,7 @@ def test_on_hover_returns_docs_for_keywords() -> None:
 
 def test_on_definition_returns_label_location() -> None:
     result = lsp.on_definition(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.DefinitionParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             position=types.Position(line=3, character=14),  # the 'main' jump target
@@ -509,7 +528,7 @@ def test_on_definition_returns_label_location() -> None:
 
 def test_on_references_returns_definition_and_usages() -> None:
     result = lsp.on_references(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.ReferenceParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             position=types.Position(line=1, character=0),
@@ -521,7 +540,7 @@ def test_on_references_returns_definition_and_usages() -> None:
 
 def test_document_formatting_replaces_the_whole_source() -> None:
     result = lsp.document_formatting(
-        _FakeLanguageServer('main:\nwrite\t8'),
+        _RecordingServer('main:\nwrite\t8'),
         types.DocumentFormattingParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
@@ -536,7 +555,7 @@ def test_document_formatting_replaces_the_whole_source() -> None:
 def test_document_formatting_range_uses_lsp_utf16_columns() -> None:
     source = '    # 🙂\n'
     result = lsp.document_formatting(
-        _FakeLanguageServer(source + '\r\n'),
+        _RecordingServer(source + '\r\n'),
         types.DocumentFormattingParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
@@ -547,7 +566,7 @@ def test_document_formatting_range_uses_lsp_utf16_columns() -> None:
 
 
 def test_document_formatting_leaves_invalid_syntax_untouched() -> None:
-    server = _FakeLanguageServer('set 0 1,\n')
+    server = _RecordingServer('set 0 1,\n')
     result = lsp.document_formatting(
         server,
         types.DocumentFormattingParams(
@@ -561,7 +580,7 @@ def test_document_formatting_leaves_invalid_syntax_untouched() -> None:
 
 def test_document_formatting_returns_no_edits_for_canonical_source() -> None:
     result = lsp.document_formatting(
-        _FakeLanguageServer('main:\n    write 8\n'),
+        _RecordingServer('main:\n    write 8\n'),
         types.DocumentFormattingParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
@@ -572,7 +591,7 @@ def test_document_formatting_returns_no_edits_for_canonical_source() -> None:
 
 def test_document_formatting_honors_lsp_options() -> None:
     result = lsp.document_formatting(
-        _FakeLanguageServer('main:\nwrite 8'),
+        _RecordingServer('main:\nwrite 8'),
         types.DocumentFormattingParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             options=types.FormattingOptions(tab_size=2, insert_spaces=False),
@@ -584,7 +603,7 @@ def test_document_formatting_honors_lsp_options() -> None:
 
 def test_completion_handler_returns_items() -> None:
     result = lsp.completion(
-        _FakeLanguageServer(PROGRAM),
+        _RecordingServer(PROGRAM),
         types.CompletionParams(
             text_document=types.TextDocumentIdentifier(uri='u'),
             position=types.Position(line=1, character=8),

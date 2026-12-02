@@ -13,6 +13,7 @@ byte from its most significant bit down.
 """
 
 import struct
+from typing import assert_never
 
 from bsasm.errors import AssemblerError
 from bsasm.isa import (
@@ -28,11 +29,14 @@ from bsasm.isa import (
 from bsasm.model import (
     COND_MUX_SLOT,
     MAX_INSTS,
+    CounterImmOp,
+    CounterMuxOp,
     CounterSel,
     Halves,
     Instruction,
+    JumpOp,
+    LoopOp,
     LutWidth,
-    Opcode,
     OpcodeKind,
     Program,
     mux_with_condition,
@@ -125,6 +129,16 @@ def reformat_lut(lut: tuple[int, ...], lut_width: LutWidth) -> list[int]:
     return values
 
 
+def _counter_bits(counter: CounterSel, halves: Halves) -> int:
+    """Encode counter select (bit 24) and write-back halves (23=h, 22=l)."""
+    bits = (1 << 24) if counter is CounterSel.B else 0
+    if halves != Halves.LOW:
+        bits |= 1 << 23  # h
+    if halves != Halves.HIGH:
+        bits |= 1 << 22  # l
+    return bits
+
+
 def _encode_inst(inst: Instruction) -> bytes:
     bits = _BitWriter()
 
@@ -132,7 +146,9 @@ def _encode_inst(inst: Instruction) -> bytes:
     if op is None:
         # An instruction without an opcode defaults to NOP, which is ADDA 0
         # with both counter halves written back.
-        op = Opcode(kind=OpcodeKind.ADD, location=inst.location, counter=CounterSel.A, halves=Halves.FULL, value=0)
+        op = CounterImmOp(
+            kind=OpcodeKind.ADD, location=inst.location, counter=CounterSel.A, halves=Halves.FULL, value=0
+        )
     mux = mux_with_condition(inst.mux, op)
 
     # One loop over all 33 slots: each routed slot's 7-bit selection goes at
@@ -162,21 +178,21 @@ def _encode_inst(inst: Instruction) -> bytes:
     # target (LOOP/IF/IFN), or the counter write-back halves 23=h, 22=l
     # (ADD/LDCTD/LDCTI/ADDCTI, which never jump and keep bit 21 clear).
     opcode = OPCODE_BASES[op.kind]
-    if op.counter is CounterSel.B:
-        opcode |= 1 << 24
-    if op.halves is not None and op.halves != Halves.LOW:
-        opcode |= 1 << 23  # h
-    if op.halves is not None and op.halves != Halves.HIGH:
-        opcode |= 1 << 22  # l
-    if op.target_ip is not None:
-        opcode |= op.target_ip << 21
-    if op.kind == OpcodeKind.LOOP:
-        opcode |= (op.value or 0) << 5
-        opcode |= (op.ctr_add or 0) & 31
-    elif op.value is not None:
-        opcode |= op.value & 0xFFFF
-    if op.cond_source is not None:
-        opcode |= op.cond_source.index & 0x7F
+    match op:
+        case CounterImmOp():
+            opcode |= _counter_bits(op.counter, op.halves) | (op.value & 0xFFFF)
+        case CounterMuxOp():
+            opcode |= _counter_bits(op.counter, op.halves)
+        case JumpOp():
+            opcode |= (op.target_ip << 21) | (op.cond_source.index & 0x7F)
+        case LoopOp():
+            # Bits 22 and 23 are the jump target on LOOP, not write-back halves.
+            # _counter_bits() writes those halves, so it does not apply here.
+            if op.counter is CounterSel.B:
+                opcode |= 1 << 24
+            opcode |= (op.target_ip << 21) | (op.end_val << 5) | (op.ctr_add & 31)
+        case _:  # pragma: no cover
+            assert_never(op)
     bits.add_bits(opcode, 26)
 
     bits.add_bits(inst.read.encoding, 2)

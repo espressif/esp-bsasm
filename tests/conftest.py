@@ -63,7 +63,7 @@ def _ensure_this_repo_bsasm() -> None:
         pytest.fail(
             f'tests imported the wrong bsasm module: {actual}\n'
             f'expected: {expected}\n'
-            'Install this repository (`pip install -e ".[test]"`) and make sure '
+            'Install this repository (`pip install -e . --group test`) and make sure '
             "ESP-IDF's tools/ directory is not ahead of it on PYTHONPATH."
         )
 
