@@ -5,7 +5,7 @@
 import pytest
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
-from pygls.workspace import TextDocument, Workspace
+from pygls.workspace import Workspace
 
 from bsasm import lsp
 from bsasm.lsp import completions_at, definition, hover, parse_document, references, semantic_tokens, symbols
@@ -335,48 +335,35 @@ def test_completion_in_comment_and_after_lut_is_empty() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Handlers. The subclass records notifications instead of writing them to a
-# transport. test_lsp_stdio.py drives a real server over stdio.
+# Handlers. The subclass records notifications against a real pygls Workspace
+# instead of writing them to a transport. test_lsp_stdio.py drives a real
+# server over stdio.
 # ---------------------------------------------------------------------------
 
-
-class _RecordingDocument(TextDocument):
-    """Document text for handler tests. Assign ``source`` to change it."""
-
-    def __init__(self, source: str) -> None:
-        super().__init__('file:///t.bsasm', source=source)
-        self._text = source
-
-    @property
-    def source(self) -> str:
-        return self._text
-
-    @source.setter
-    def source(self, value: str) -> None:
-        self._text = value
-
-
-class _RecordingWorkspace(Workspace):
-    def __init__(self, source: str) -> None:
-        super().__init__(None)
-        self.document = _RecordingDocument(source)
-
-    def get_text_document(self, doc_uri: str) -> _RecordingDocument:
-        # The handlers pass the document URI. This fixture holds one document.
-        return self.document
+TEST_URI = 'file:///t.bsasm'
 
 
 class _RecordingServer(LanguageServer):
-    """Records diagnostics and log messages against one workspace document."""
+    """Records diagnostics and log messages against a real pygls Workspace."""
 
-    def __init__(self, source: str) -> None:
+    def __init__(
+        self,
+        source: str,
+        *,
+        uri: str = TEST_URI,
+        version: int = 1,
+        position_encoding: types.PositionEncodingKind = types.PositionEncodingKind.Utf16,
+    ) -> None:
         super().__init__('bsasm-test', '0')
-        self._workspace = _RecordingWorkspace(source)
+        self._workspace = Workspace(None, position_encoding=position_encoding)
+        self._workspace.put_text_document(
+            types.TextDocumentItem(uri=uri, language_id='bsasm', version=version, text=source)
+        )
         self.published: list[types.PublishDiagnosticsParams] = []
         self.logs: list[str] = []
 
     @property
-    def workspace(self) -> _RecordingWorkspace:
+    def workspace(self) -> Workspace:
         return self._workspace
 
     def text_document_publish_diagnostics(self, params: types.PublishDiagnosticsParams) -> None:
@@ -391,10 +378,11 @@ def test_did_open_publishes_diagnostics() -> None:
     lsp.did_open(
         ls,
         types.DidOpenTextDocumentParams(
-            text_document=types.TextDocumentItem(uri='file:///t.bsasm', language_id='bsasm', version=1, text=PROGRAM)
+            text_document=types.TextDocumentItem(uri=TEST_URI, language_id='bsasm', version=1, text=PROGRAM)
         ),
     )
     assert len(ls.published) == 1
+    assert ls.published[0].version == 1
     assert ls.published[0].diagnostics == []
 
 
@@ -403,9 +391,7 @@ def test_did_open_publishes_semantic_errors() -> None:
     lsp.did_open(
         ls,
         types.DidOpenTextDocumentParams(
-            text_document=types.TextDocumentItem(
-                uri='file:///t.bsasm', language_id='bsasm', version=1, text='jmp nowhere\n'
-            )
+            text_document=types.TextDocumentItem(uri=TEST_URI, language_id='bsasm', version=1, text='jmp nowhere\n')
         ),
     )
     assert [d.message for d in ls.published[0].diagnostics] == ["'nowhere': Label not found."]
@@ -419,7 +405,7 @@ def test_did_open_publishes_related_information() -> None:
         ls,
         types.DidOpenTextDocumentParams(
             text_document=types.TextDocumentItem(
-                uri='file:///t.bsasm', language_id='bsasm', version=1, text='set 0 a0, set 1 32\n'
+                uri=TEST_URI, language_id='bsasm', version=1, text='set 0 a0, set 1 32\n'
             )
         ),
     )
@@ -428,13 +414,32 @@ def test_did_open_publishes_related_information() -> None:
     assert diagnostics[0].related_information
 
 
+def test_did_close_clears_diagnostics() -> None:
+    ls = _RecordingServer('jmp nowhere\n')
+    lsp.did_open(
+        ls,
+        types.DidOpenTextDocumentParams(
+            text_document=types.TextDocumentItem(uri=TEST_URI, language_id='bsasm', version=1, text='jmp nowhere\n')
+        ),
+    )
+    assert ls.published[-1].diagnostics
+
+    ls.workspace.remove_text_document(TEST_URI)
+    lsp.did_close(
+        ls,
+        types.DidCloseTextDocumentParams(text_document=types.TextDocumentIdentifier(uri=TEST_URI)),
+    )
+    assert ls.published[-1].uri == TEST_URI
+    assert ls.published[-1].diagnostics == []
+
+
 def test_on_hover_returns_none_outside_keywords() -> None:
     # A number token has no hover documentation.
     assert (
         lsp.on_hover(
             _RecordingServer('main:\n    write 8\n'),
             types.HoverParams(
-                text_document=types.TextDocumentIdentifier(uri='u'),
+                text_document=types.TextDocumentIdentifier(uri=TEST_URI),
                 position=types.Position(line=1, character=9),
             ),
         )
@@ -447,7 +452,7 @@ def test_on_definition_returns_none_for_non_labels() -> None:
         lsp.on_definition(
             _RecordingServer('main:\n    write 8\n'),
             types.DefinitionParams(
-                text_document=types.TextDocumentIdentifier(uri='u'),
+                text_document=types.TextDocumentIdentifier(uri=TEST_URI),
                 position=types.Position(line=1, character=9),
             ),
         )
@@ -457,47 +462,96 @@ def test_on_definition_returns_none_for_non_labels() -> None:
 
 def test_did_change_and_did_save_republish() -> None:
     ls = _RecordingServer(PROGRAM)
-    lsp.did_change(
-        ls,
-        types.DidChangeTextDocumentParams(
-            text_document=types.VersionedTextDocumentIdentifier(uri='file:///t.bsasm', version=2),
-            content_changes=[types.TextDocumentContentChangeWholeDocument(text=PROGRAM)],
-        ),
-    )
+
+    change_v2 = types.TextDocumentContentChangeWholeDocument(text=PROGRAM)
+    doc_v2 = types.VersionedTextDocumentIdentifier(uri=TEST_URI, version=2)
+    ls.workspace.update_text_document(doc_v2, change_v2)
+    lsp.did_change(ls, types.DidChangeTextDocumentParams(text_document=doc_v2, content_changes=[change_v2]))
+    assert ls.published[-1].version == 2
     assert ls.published[-1].diagnostics == []
 
-    ls.workspace.document.source = 'jmp nowhere\n'
-    lsp.did_change(
-        ls,
-        types.DidChangeTextDocumentParams(
-            text_document=types.VersionedTextDocumentIdentifier(uri='file:///t.bsasm', version=3),
-            content_changes=[types.TextDocumentContentChangeWholeDocument(text='jmp nowhere\n')],
-        ),
-    )
+    change_v3 = types.TextDocumentContentChangeWholeDocument(text='jmp nowhere\n')
+    doc_v3 = types.VersionedTextDocumentIdentifier(uri=TEST_URI, version=3)
+    ls.workspace.update_text_document(doc_v3, change_v3)
+    lsp.did_change(ls, types.DidChangeTextDocumentParams(text_document=doc_v3, content_changes=[change_v3]))
+    assert ls.published[-1].version == 3
     assert ls.published[-1].diagnostics
 
-    ls.workspace.document.source = PROGRAM
-    lsp.did_save(ls, types.DidSaveTextDocumentParams(text_document=types.TextDocumentIdentifier(uri='file:///t.bsasm')))
+    change_v4 = types.TextDocumentContentChangeWholeDocument(text=PROGRAM)
+    doc_v4 = types.VersionedTextDocumentIdentifier(uri=TEST_URI, version=4)
+    ls.workspace.update_text_document(doc_v4, change_v4)
+    lsp.did_save(ls, types.DidSaveTextDocumentParams(text_document=types.TextDocumentIdentifier(uri=TEST_URI)))
+    assert ls.published[-1].version == 4
     assert ls.published[-1].diagnostics == []
 
 
 def test_semantic_tokens_full_returns_delta_encoded_data() -> None:
     result = lsp.semantic_tokens_full(
         _RecordingServer(PROGRAM),
-        types.SemanticTokensParams(text_document=types.TextDocumentIdentifier(uri='u')),
+        types.SemanticTokensParams(text_document=types.TextDocumentIdentifier(uri=TEST_URI)),
     )
     assert result.data  # LSP wire format: delta-encoded [line, char, length, type, modifiers]
+
+
+@pytest.mark.parametrize(
+    ('encoding', 'expected_length'),
+    [
+        (types.PositionEncodingKind.Utf16, 4),  # '#' (1) + ' ' (1) + '🙂' (2)
+        (types.PositionEncodingKind.Utf8, 6),  # '#' (1) + ' ' (1) + '🙂' (4)
+        (types.PositionEncodingKind.Utf32, 3),  # 3 Unicode code points
+    ],
+)
+def test_semantic_tokens_full_honors_position_encoding(
+    encoding: types.PositionEncodingKind,
+    expected_length: int,
+) -> None:
+    result = lsp.semantic_tokens_full(
+        _RecordingServer('    # 🙂\n', position_encoding=encoding),
+        types.SemanticTokensParams(text_document=types.TextDocumentIdentifier(uri=TEST_URI)),
+    )
+    assert result.data == [0, 4, expected_length, lsp.SEMANTIC_TOKEN_TYPES.index('comment'), 0]
+
+
+@pytest.mark.parametrize(
+    ('encoding', 'expected_start_col'),
+    [
+        (types.PositionEncodingKind.Utf16, 3),  # '🙂' (2) + ' ' (1)
+        (types.PositionEncodingKind.Utf8, 5),  # '🙂' (4) + ' ' (1)
+        (types.PositionEncodingKind.Utf32, 2),  # '🙂' (1) + ' ' (1)
+    ],
+)
+def test_diagnostics_honor_position_encoding(
+    encoding: types.PositionEncodingKind,
+    expected_start_col: int,
+) -> None:
+    source = '🙂 bogus\n'
+    ls = _RecordingServer(source, position_encoding=encoding)
+    lsp.did_open(
+        ls,
+        types.DidOpenTextDocumentParams(
+            text_document=types.TextDocumentItem(uri=TEST_URI, language_id='bsasm', version=1, text=source)
+        ),
+    )
+    bogus_diag = next(d for d in ls.published[0].diagnostics if 'bogus' in d.message)
+    assert bogus_diag.range.start == types.Position(line=0, character=expected_start_col)
 
 
 def test_document_symbols_lists_labels() -> None:
     result = lsp.document_symbols(
         _RecordingServer(PROGRAM),
-        types.DocumentSymbolParams(text_document=types.TextDocumentIdentifier(uri='u')),
+        types.DocumentSymbolParams(text_document=types.TextDocumentIdentifier(uri=TEST_URI)),
     )
     assert [
-        (s.name, s.location.range.start.line, s.location.range.start.character, s.location.range.end.character)
-        for s in result
-    ] == [('main', 1, 0, 4)]
+        (s.name, s.range.start.line, s.range.start.character, s.range.end.character, s.selection_range) for s in result
+    ] == [
+        (
+            'main',
+            1,
+            0,
+            4,
+            types.Range(start=types.Position(line=1, character=0), end=types.Position(line=1, character=4)),
+        )
+    ]
 
 
 def test_on_hover_returns_docs_for_keywords() -> None:
@@ -505,7 +559,7 @@ def test_on_hover_returns_docs_for_keywords() -> None:
     hover = lsp.on_hover(
         _RecordingServer(PROGRAM),
         types.HoverParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             position=types.Position(line=token.line - 1, character=token.column),
         ),
     )
@@ -518,7 +572,7 @@ def test_on_definition_returns_label_location() -> None:
     result = lsp.on_definition(
         _RecordingServer(PROGRAM),
         types.DefinitionParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             position=types.Position(line=3, character=14),  # the 'main' jump target
         ),
     )
@@ -530,7 +584,7 @@ def test_on_references_returns_definition_and_usages() -> None:
     result = lsp.on_references(
         _RecordingServer(PROGRAM),
         types.ReferenceParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             position=types.Position(line=1, character=0),
             context=types.ReferenceContext(include_declaration=True),
         ),
@@ -542,7 +596,7 @@ def test_document_formatting_replaces_the_whole_source() -> None:
     result = lsp.document_formatting(
         _RecordingServer('main:\nwrite\t8'),
         types.DocumentFormattingParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
         ),
     )
@@ -552,12 +606,12 @@ def test_document_formatting_replaces_the_whole_source() -> None:
     assert result[0].range.end == types.Position(line=1, character=7)
 
 
-def test_document_formatting_range_uses_lsp_utf16_columns() -> None:
+def test_document_formatting_range_handles_crlf_trailing_newline() -> None:
     source = '    # 🙂\n'
     result = lsp.document_formatting(
         _RecordingServer(source + '\r\n'),
         types.DocumentFormattingParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
         ),
     )
@@ -565,12 +619,35 @@ def test_document_formatting_range_uses_lsp_utf16_columns() -> None:
     assert result[0].range.end == types.Position(line=2, character=0)
 
 
+@pytest.mark.parametrize(
+    ('encoding', 'expected_end_col'),
+    [
+        (types.PositionEncodingKind.Utf16, 8),  # '    # ' (6) + '🙂' (2)
+        (types.PositionEncodingKind.Utf8, 10),  # '    # ' (6) + '🙂' (4)
+        (types.PositionEncodingKind.Utf32, 7),  # 7 Unicode code points
+    ],
+)
+def test_document_formatting_range_honors_position_encoding(
+    encoding: types.PositionEncodingKind,
+    expected_end_col: int,
+) -> None:
+    result = lsp.document_formatting(
+        _RecordingServer('    # 🙂', position_encoding=encoding),
+        types.DocumentFormattingParams(
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
+            options=types.FormattingOptions(tab_size=4, insert_spaces=True),
+        ),
+    )
+    assert len(result) == 1
+    assert result[0].range.end == types.Position(line=0, character=expected_end_col)
+
+
 def test_document_formatting_leaves_invalid_syntax_untouched() -> None:
     server = _RecordingServer('set 0 1,\n')
     result = lsp.document_formatting(
         server,
         types.DocumentFormattingParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
         ),
     )
@@ -582,7 +659,7 @@ def test_document_formatting_returns_no_edits_for_canonical_source() -> None:
     result = lsp.document_formatting(
         _RecordingServer('main:\n    write 8\n'),
         types.DocumentFormattingParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             options=types.FormattingOptions(tab_size=4, insert_spaces=True),
         ),
     )
@@ -593,7 +670,7 @@ def test_document_formatting_honors_lsp_options() -> None:
     result = lsp.document_formatting(
         _RecordingServer('main:\nwrite 8'),
         types.DocumentFormattingParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
             options=types.FormattingOptions(tab_size=2, insert_spaces=False),
         ),
     )
@@ -602,15 +679,32 @@ def test_document_formatting_honors_lsp_options() -> None:
 
 
 def test_completion_handler_returns_items() -> None:
+    pos = types.Position(line=1, character=8)
     result = lsp.completion(
         _RecordingServer(PROGRAM),
         types.CompletionParams(
-            text_document=types.TextDocumentIdentifier(uri='u'),
-            position=types.Position(line=1, character=8),
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
+            position=pos,
             context=types.CompletionContext(
                 trigger_kind=types.CompletionTriggerKind.TriggerCharacter, trigger_character=' '
             ),
         ),
     )
+    assert pos == types.Position(line=1, character=8)  # params.position must not be mutated
     assert result.is_incomplete is False
     assert 'cfg' in {item.label for item in result.items}
+
+
+def test_completion_on_trailing_empty_line_offers_mnemonics() -> None:
+    # A document ending with '\n' has an empty trailing line at len(lines);
+    # PositionCodec must not clamp that cursor back onto the previous line.
+    result = lsp.completion(
+        _RecordingServer('    set 0 1\n'),
+        types.CompletionParams(
+            text_document=types.TextDocumentIdentifier(uri=TEST_URI),
+            position=types.Position(line=1, character=0),
+        ),
+    )
+    labels = {item.label for item in result.items}
+    assert 'cfg' in labels
+    assert 'a0' not in labels

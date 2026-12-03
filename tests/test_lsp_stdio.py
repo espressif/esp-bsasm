@@ -132,6 +132,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
     good = TESTCASE.read_text()
     result = server.request(1, 'initialize', {'processId': None, 'rootUri': None, 'capabilities': {}})
     capabilities = result['capabilities']
+    assert capabilities['positionEncoding'] == 'utf-16'
     assert capabilities['semanticTokensProvider']['full']
     assert capabilities['documentFormattingProvider'] is True
     assert ' ' in capabilities['completionProvider']['triggerCharacters']
@@ -142,6 +143,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
     )
     diagnostics = server.wait_diagnostics()
     assert diagnostics['uri'] == URI
+    assert diagnostics['version'] == 1
     assert diagnostics['diagnostics'] == []
 
     server.notify(
@@ -149,6 +151,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
         {'textDocument': {'uri': URI, 'version': 2}, 'contentChanges': [{'text': good + 'bogus_op\n'}]},
     )
     diagnostics = server.wait_diagnostics()
+    assert diagnostics['version'] == 2
     assert diagnostics['diagnostics'], 'a broken line must produce diagnostics'
 
     # Semantic errors surface on syntactically clean documents: an undefined
@@ -158,6 +161,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
         {'textDocument': {'uri': URI, 'version': 3}, 'contentChanges': [{'text': 'jmp nowhere\n'}]},
     )
     diagnostics = server.wait_diagnostics()
+    assert diagnostics['version'] == 3
     assert diagnostics['diagnostics'], 'undefined jump target must produce diagnostics'
     assert 'Label not found' in diagnostics['diagnostics'][0]['message']
 
@@ -165,6 +169,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
         'textDocument/didChange', {'textDocument': {'uri': URI, 'version': 4}, 'contentChanges': [{'text': good}]}
     )
     diagnostics = server.wait_diagnostics()
+    assert diagnostics['version'] == 4
     assert diagnostics['diagnostics'] == []
 
     # Regression: DidSaveTextDocumentParams.text_document is a
@@ -172,6 +177,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
     # workspace copy, not params.text_document.text.
     server.notify('textDocument/didSave', {'textDocument': {'uri': URI}})
     diagnostics = server.wait_diagnostics()
+    assert diagnostics['version'] == 4
     assert diagnostics['diagnostics'] == []
 
     tokens = server.request(2, 'textDocument/semanticTokens/full', {'textDocument': {'uri': URI}})
@@ -204,6 +210,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
 
     symbols = server.request(4, 'textDocument/documentSymbol', {'textDocument': {'uri': URI}})
     assert isinstance(symbols, list)
+    assert all('range' in sym and 'selectionRange' in sym for sym in symbols)
 
     # Deliberately unformatted buffer so the server has something to fix,
     # independent of how the corpus file on disk is formatted.
@@ -212,6 +219,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
         'textDocument/didChange',
         {'textDocument': {'uri': URI, 'version': 5}, 'contentChanges': [{'text': unformatted_source}]},
     )
+    server.wait_diagnostics()
     formatting = server.request(
         8,
         'textDocument/formatting',
@@ -247,7 +255,7 @@ def test_stdio_server_round_trip(server: Server) -> None:
     ]
 
     references = server.request(
-        8,
+        9,
         'textDocument/references',
         {
             'textDocument': {'uri': URI},
@@ -271,4 +279,56 @@ def test_stdio_server_round_trip(server: Server) -> None:
             },
         },
     ]
+
+    # Closing a document clears its diagnostics in the client.
+    server.notify(
+        'textDocument/didChange',
+        {'textDocument': {'uri': URI, 'version': 7}, 'contentChanges': [{'text': 'jmp nowhere\n'}]},
+    )
+    assert server.wait_diagnostics()['diagnostics']
+    server.notify('textDocument/didClose', {'textDocument': {'uri': URI}})
+    closed_diagnostics = server.wait_diagnostics()
+    assert closed_diagnostics['uri'] == URI
+    assert closed_diagnostics['diagnostics'] == []
+
+    assert server.request(10, 'shutdown', {}) is None
+    assert_server_clean(server)
+
+
+def test_stdio_server_utf8_position_encoding(server: Server) -> None:
+    result = server.request(
+        1,
+        'initialize',
+        {
+            'processId': None,
+            'rootUri': None,
+            'capabilities': {'general': {'positionEncodings': ['utf-8']}},
+        },
+    )
+    assert result['capabilities']['positionEncoding'] == 'utf-8'
+    server.notify('initialized', {})
+
+    source = '    # 🙂'
+    server.notify(
+        'textDocument/didOpen',
+        {'textDocument': {'uri': URI, 'languageId': 'bsasm', 'version': 1, 'text': source}},
+    )
+    assert server.wait_diagnostics()['diagnostics'] == []
+
+    tokens = server.request(2, 'textDocument/semanticTokens/full', {'textDocument': {'uri': URI}})
+    # '# 🙂' is 6 UTF-8 code units starting at column 4.
+    assert tokens['data'][:3] == [0, 4, 6]
+
+    formatting = server.request(
+        3,
+        'textDocument/formatting',
+        {
+            'textDocument': {'uri': URI},
+            'options': {'tabSize': 4, 'insertSpaces': True},
+        },
+    )
+    assert len(formatting) == 1
+    assert formatting[0]['range']['end'] == {'line': 0, 'character': 10}
+
+    assert server.request(4, 'shutdown', {}) is None
     assert_server_clean(server)
