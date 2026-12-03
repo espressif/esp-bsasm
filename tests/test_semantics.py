@@ -51,7 +51,7 @@ EQUIVALENT_SET_LINES = [
 ]
 
 
-@pytest.mark.parametrize('spelling,decimal', EQUIVALENT_SET_LINES)
+@pytest.mark.parametrize(('spelling', 'decimal'), EQUIVALENT_SET_LINES)
 def test_set_number_spellings_match_decimal(spelling: str, decimal: str, run_bsasm, tmp_path: Path) -> None:
     def assemble(line: str, name: str) -> bytes:
         source = tmp_path / f'{name}.bsasm'

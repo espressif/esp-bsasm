@@ -12,6 +12,7 @@ the repository README.md.
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import Literal, assert_never
 
 from bsasm.errors import AssemblerError, AssemblerSyntaxError, Location
 from bsasm.isa import (
@@ -39,15 +40,19 @@ from bsasm.model import (
     BundleStmt,
     CfgKey,
     CfgStmt,
+    CounterImmOp,
+    CounterMuxOp,
     CounterSel,
     EofSide,
     Halves,
     IfSub,
     Instruction,
     JmpSub,
+    JumpOp,
     LabelStmt,
     LdctdSub,
     LdctiSub,
+    LoopOp,
     LoopSub,
     LutStmt,
     LutWidth,
@@ -561,18 +566,17 @@ class _InstBuilder:
             case LdctdSub():
                 self._add_counter_imm(OpcodeKind.LDCTD, sub.location, sub.counter, sub.halves, sub.value)
             case LdctiSub():
-                self._add_counter(OpcodeKind.LDCTI, sub.location, sub.counter, sub.halves)
+                self._add_counter_mux(OpcodeKind.LDCTI, sub.location, sub.counter, sub.halves)
             case AddctiSub():
-                self._add_counter(OpcodeKind.ADDCTI, sub.location, sub.counter, sub.halves)
+                self._add_counter_mux(OpcodeKind.ADDCTI, sub.location, sub.counter, sub.halves)
             case JmpSub():
                 # JMP is an IF on the fixed-high input.
                 self._add_jump(OpcodeKind.IF, sub.location, Atom('h', sub.location), sub.target)
             case NopSub():
                 # NOP assembles to ADD hl 0.
                 self._add_counter_imm(OpcodeKind.ADD, sub.location, CounterSel.A, Halves.FULL, Atom('0', sub.location))
-            case _:
-                # pragma: no cover - every builder variant is handled above
-                raise AssertionError(f'Unhandled sub-instruction {sub!r}')
+            case _:  # pragma: no cover
+                assert_never(sub)
 
     def _set_op(self, op: Opcode) -> None:
         name = OPTIONAL_OPCODES.get(op.kind)
@@ -616,11 +620,10 @@ class _InstBuilder:
 
     def _add_loop(self, sub: LoopSub) -> None:
         self._set_op(
-            Opcode(
-                kind=OpcodeKind.LOOP,
+            LoopOp(
                 location=sub.location,
                 counter=sub.counter,
-                value=_parse_val(sub.end_val, -32768, 65535) & 0xFFFF,
+                end_val=_parse_val(sub.end_val, -32768, 65535) & 0xFFFF,
                 ctr_add=_parse_val(sub.ctr_add, -16, 15) & 31,
                 target_ip=_resolve_label(sub.target, self._labels),
             )
@@ -629,9 +632,11 @@ class _InstBuilder:
     def _add_if(self, sub: IfSub) -> None:
         self._add_jump(OpcodeKind.IFN if sub.negated else OpcodeKind.IF, sub.location, sub.cond, sub.target)
 
-    def _add_jump(self, kind: OpcodeKind, location: Location, cond: Atom, target: Atom) -> None:
+    def _add_jump(
+        self, kind: Literal[OpcodeKind.IF, OpcodeKind.IFN], location: Location, cond: Atom, target: Atom
+    ) -> None:
         self._set_op(
-            Opcode(
+            JumpOp(
                 kind=kind,
                 location=location,
                 cond_source=_parse_input(cond, self._lut_width),
@@ -641,24 +646,23 @@ class _InstBuilder:
 
     def _add_counter_imm(
         self,
-        kind: OpcodeKind,
+        kind: Literal[OpcodeKind.ADD, OpcodeKind.LDCTD],
         location: Location,
         counter: CounterSel,
         halves: Halves,
-        value: Atom | None,
+        value: Atom,
     ) -> None:
-        parsed = None if value is None else _parse_val(value, -32768, 65535) & 0xFFFF
-        self._add_counter(kind, location, counter, halves, parsed)
+        parsed = _parse_val(value, -32768, 65535) & 0xFFFF
+        self._set_op(CounterImmOp(kind=kind, location=location, counter=counter, halves=halves, value=parsed))
 
-    def _add_counter(
+    def _add_counter_mux(
         self,
-        kind: OpcodeKind,
+        kind: Literal[OpcodeKind.LDCTI, OpcodeKind.ADDCTI],
         location: Location,
         counter: CounterSel,
         halves: Halves,
-        value: int | None = None,
     ) -> None:
-        self._set_op(Opcode(kind=kind, location=location, counter=counter, halves=halves, value=value))
+        self._set_op(CounterMuxOp(kind=kind, location=location, counter=counter, halves=halves))
 
 
 def _build_inst(st: BundleStmt, enabled: frozenset[str], labels: dict[str, int], lut_width: LutWidth) -> Instruction:

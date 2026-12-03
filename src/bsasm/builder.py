@@ -106,7 +106,7 @@ class ProgramBuilder(BitScramblerVisitor):
 
     # Lines ----------------------------------------------------------------
 
-    def visitBlankLine(self, ctx: BitScramblerParser.BlankLineContext) -> list[Statement]:  # noqa: ARG002
+    def visitBlankLine(self, ctx: BitScramblerParser.BlankLineContext) -> list[Statement]:
         return []
 
     def visitContentLine(self, ctx: BitScramblerParser.ContentLineContext) -> list[Statement]:

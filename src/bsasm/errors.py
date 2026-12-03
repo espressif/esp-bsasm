@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Error types and source locations for the BitScrambler assembler."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from esp_pylib.errors import FatalError
@@ -31,8 +32,8 @@ class AssemblerError(FatalError):
 class AssemblerErrors(AssemblerError):
     """Several diagnostics from one source, printed one per line by the CLI."""
 
-    def __init__(self, errors: list[AssemblerError]) -> None:
-        self.errors = errors
+    def __init__(self, errors: Sequence[AssemblerError]) -> None:
+        self.errors: list[AssemblerError] = list(errors)
         super().__init__('\n'.join(str(error) for error in errors))
 
 

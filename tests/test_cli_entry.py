@@ -107,7 +107,8 @@ def test_format_check_reports_every_failing_file(tmp_path: Path) -> None:
 
     assert code == 2
     combined = out + err
-    assert str(bad1) in combined and str(bad2) in combined
+    assert str(bad1) in combined
+    assert str(bad2) in combined
 
 
 def test_format_check_with_failures_exits_2_not_1(tmp_path: Path) -> None:

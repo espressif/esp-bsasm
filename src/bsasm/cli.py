@@ -125,7 +125,9 @@ def compile_command(infile: str, outfile: str | None, enabled_extra_inst: tuple[
     help='Column for trailing comments (default: eight times the indent width).',
 )
 @click.option('--tabs/--spaces', default=False, help='Indent with tabs instead of spaces.')
+@click.pass_context
 def format_command(
+    ctx: click.Context,
     infiles: tuple[str, ...],
     check: bool,
     show_diff: bool,
@@ -196,7 +198,7 @@ def format_command(
     if failures:
         raise AssemblerErrors(failures)
     if check and changed:
-        raise click.exceptions.Exit(1)
+        ctx.exit(1)
 
 
 @main.command('lsp', help='Run the language server over standard input/output.')
