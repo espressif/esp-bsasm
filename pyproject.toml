@@ -51,9 +51,7 @@ dependencies = [
 
 [project.optional-dependencies]
 lsp = [
-  # pygls 2.x was a rewrite of the 1.x API; do not promise compatibility
-  # with a future 3.x sight unseen.
-  "pygls>=2.1,<3",
+  "pygls>=3.0",
   # pygls pins lsprotocol to an exact version, so it needs no constraint here.
   "lsprotocol",
 ]
@@ -68,7 +66,7 @@ test = [
   # test_lsp.py exercises the language server. Keep these two pins identical
   # to the `lsp` extra above; a dependency group cannot include an extra of
   # this same project.
-  "pygls>=2.1,<3",
+  "pygls>=3.0",
   "lsprotocol",
 ]
 
@@ -162,9 +160,6 @@ filterwarnings = [
   "ignore::DeprecationWarning:rich",
   "ignore::DeprecationWarning:pygments",
   "ignore::DeprecationWarning:antlr4",
-  # pygls 2.1 calls the deprecated asyncio.iscoroutinefunction while
-  # registering features (Python 3.14+); fixed upstream, ignore until then.
-  "ignore::DeprecationWarning:pygls.feature_manager",
 ]
 xfail_strict = true
 log_cli_level = "INFO"

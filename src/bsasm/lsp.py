@@ -17,6 +17,7 @@ from typing import TypedDict
 from antlr4 import Token
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
+from pygls.workspace import ServerTextPosition, ServerTextRange, TextDocument
 
 from bsasm import __version__
 from bsasm.errors import AssemblerError, AssemblerErrors, AssemblerSyntaxError, Location
@@ -559,47 +560,87 @@ server = LanguageServer(name='bsasm-language-server', version=__version__)
 _DIAGNOSTIC_SOURCE = 'bsasm'
 
 
-def _location_range(location: Location) -> types.Range:
-    start = types.Position(line=max(0, location.line - 1), character=max(0, location.column - 1))
-    end = types.Position(
-        line=start.line,
-        character=start.character + max(1, len(location.text)),
+def _client_to_server_position(document: TextDocument, position: types.Position) -> ServerTextPosition:
+    """Convert a client-encoded LSP position into 0-based code-point coordinates."""
+    if position.line < 0 or position.line >= len(document.lines):
+        # Trailing empty line after a final newline (or out-of-bounds line):
+        # pygls's PositionCodec clamps line >= len(lines) back to the previous
+        # line, which would skew completion/hover on a fresh trailing line.
+        # Such lines have no text, so character 0 avoids passing raw client units.
+        return ServerTextPosition(line=position.line, character=0)
+    # Copy Position because pygls's PositionCodec mutates position.character in
+    # place when it exceeds the line's client-unit length.
+    return document.position_from_client_units(types.Position(line=position.line, character=position.character))
+
+
+def _span_range(document: TextDocument, line: int, column: int, length: int) -> types.Range:
+    """Convert a 0-based single-line code-point span into a client-encoded LSP range."""
+    return document.range_to_client_units(
+        ServerTextRange(
+            start=ServerTextPosition(line=line, character=column),
+            end=ServerTextPosition(line=line, character=column + length),
+        )
     )
-    return types.Range(start=start, end=end)
 
 
-def _publish_diagnostics(ls: LanguageServer, uri: str, source: str) -> None:
+def _location_range(document: TextDocument, location: Location) -> types.Range:
+    return _span_range(
+        document,
+        max(0, location.line - 1),
+        max(0, location.column - 1),
+        max(1, len(location.text)),
+    )
+
+
+def _document_end(document: TextDocument) -> types.Position:
+    """End position of ``document`` in the client's negotiated position encoding."""
+    lines = document.lines
+    if not lines:
+        return types.Position(line=0, character=0)
+    if lines[-1].endswith(('\n', '\r')):
+        return types.Position(line=len(lines), character=0)
+    return document.position_to_client_units(ServerTextPosition(line=len(lines) - 1, character=len(lines[-1])))
+
+
+def _publish_diagnostics(ls: LanguageServer, document: TextDocument) -> None:
     diagnostics = []
-    for item in parse_document(source).diagnostics:
+    for item in parse_document(document.source).diagnostics:
         related = None
         if item.related is not None:
             related = [
                 types.DiagnosticRelatedInformation(
-                    location=types.Location(uri=uri, range=_location_range(item.related)),
+                    location=types.Location(uri=document.uri, range=_location_range(document, item.related)),
                     message=item.message,
                 )
             ]
         diagnostics.append(
             types.Diagnostic(
-                range=_location_range(item.location),
+                range=_location_range(document, item.location),
                 message=item.message,
                 severity=types.DiagnosticSeverity.Error,
                 source=_DIAGNOSTIC_SOURCE,
                 related_information=related,
             )
         )
-    ls.text_document_publish_diagnostics(types.PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics))
+    ls.text_document_publish_diagnostics(
+        types.PublishDiagnosticsParams(
+            uri=document.uri,
+            version=document.version,
+            diagnostics=diagnostics,
+        )
+    )
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_OPEN)
 def did_open(ls: LanguageServer, params: types.DidOpenTextDocumentParams) -> None:
-    _publish_diagnostics(ls, params.text_document.uri, params.text_document.text)
+    document = ls.workspace.get_text_document(params.text_document.uri)
+    _publish_diagnostics(ls, document)
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_CHANGE)
 def did_change(ls: LanguageServer, params: types.DidChangeTextDocumentParams) -> None:
     document = ls.workspace.get_text_document(params.text_document.uri)
-    _publish_diagnostics(ls, params.text_document.uri, document.source)
+    _publish_diagnostics(ls, document)
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
@@ -608,7 +649,12 @@ def did_save(ls: LanguageServer, params: types.DidSaveTextDocumentParams) -> Non
     # only) per the LSP spec - unlike didOpen there is no full TextDocumentItem.
     # The workspace copy already reflects the latest didChange content.
     document = ls.workspace.get_text_document(params.text_document.uri)
-    _publish_diagnostics(ls, params.text_document.uri, document.source)
+    _publish_diagnostics(ls, document)
+
+
+@server.feature(types.TEXT_DOCUMENT_DID_CLOSE)
+def did_close(ls: LanguageServer, params: types.DidCloseTextDocumentParams) -> None:
+    ls.text_document_publish_diagnostics(types.PublishDiagnosticsParams(uri=params.text_document.uri, diagnostics=[]))
 
 
 @server.feature(
@@ -620,49 +666,51 @@ def semantic_tokens_full(ls: LanguageServer, params: types.SemanticTokensParams)
     spans = semantic_tokens(document.source)
     kind_index = {kind: i for i, kind in enumerate(SEMANTIC_TOKEN_TYPES)}
 
-    # LSP wire format: delta-encoded [line, char, length, type, modifiers].
+    # LSP wire format: delta-encoded [line, char, length, type, modifiers]
+    # measured in the client's negotiated position encoding.
     data: list[int] = []
     prev_line, prev_col = 0, 0
     for line, column, length, kind in sorted(spans):
+        client_range = _span_range(document, line, column, length)
+        client_line = client_range.start.line
+        client_col = client_range.start.character
+        client_len = client_range.end.character - client_col
         data.extend(
             [
-                line - prev_line,
-                column - prev_col if line == prev_line else column,
-                length,
+                client_line - prev_line,
+                client_col - prev_col if client_line == prev_line else client_col,
+                client_len,
                 kind_index[kind],
                 0,
             ]
         )
-        prev_line, prev_col = line, column
+        prev_line, prev_col = client_line, client_col
     return types.SemanticTokens(data=data)
 
 
 @server.feature(types.TEXT_DOCUMENT_HOVER)
 def on_hover(ls: LanguageServer, params: types.HoverParams) -> types.Hover | None:
     document = ls.workspace.get_text_document(params.text_document.uri)
-    text = hover(document.source, params.position.line, params.position.character)
+    pos = _client_to_server_position(document, params.position)
+    text = hover(document.source, pos.line, pos.character)
     if text is None:
         return None
     return types.Hover(contents=types.MarkupContent(kind=types.MarkupKind.Markdown, value=text))
 
 
 @server.feature(types.TEXT_DOCUMENT_DOCUMENT_SYMBOL)
-def document_symbols(ls: LanguageServer, params: types.DocumentSymbolParams) -> list[types.SymbolInformation]:
+def document_symbols(ls: LanguageServer, params: types.DocumentSymbolParams) -> list[types.DocumentSymbol]:
     document = ls.workspace.get_text_document(params.text_document.uri)
     result = []
     for entry in symbols(document.source):
         line, column, length = entry['location']
+        symbol_range = _span_range(document, line, column, length)
         result.append(
-            types.SymbolInformation(
+            types.DocumentSymbol(
                 name=entry['name'],
                 kind=types.SymbolKind.Function,
-                location=types.Location(
-                    uri=params.text_document.uri,
-                    range=types.Range(
-                        start=types.Position(line=line, character=column),
-                        end=types.Position(line=line, character=column + length),
-                    ),
-                ),
+                range=symbol_range,
+                selection_range=symbol_range,
             )
         )
     return result
@@ -671,17 +719,15 @@ def document_symbols(ls: LanguageServer, params: types.DocumentSymbolParams) -> 
 @server.feature(types.TEXT_DOCUMENT_DEFINITION)
 def on_definition(ls: LanguageServer, params: types.DefinitionParams) -> list[types.Location] | None:
     document = ls.workspace.get_text_document(params.text_document.uri)
-    hit = definition(document.source, params.position.line, params.position.character)
+    pos = _client_to_server_position(document, params.position)
+    hit = definition(document.source, pos.line, pos.character)
     if hit is None:
         return None
     line, column, length = hit
     return [
         types.Location(
-            uri=params.text_document.uri,
-            range=types.Range(
-                start=types.Position(line=line, character=column),
-                end=types.Position(line=line, character=column + length),
-            ),
+            uri=document.uri,
+            range=_span_range(document, line, column, length),
         )
     ]
 
@@ -689,20 +735,18 @@ def on_definition(ls: LanguageServer, params: types.DefinitionParams) -> list[ty
 @server.feature(types.TEXT_DOCUMENT_REFERENCES)
 def on_references(ls: LanguageServer, params: types.ReferenceParams) -> list[types.Location]:
     document = ls.workspace.get_text_document(params.text_document.uri)
+    pos = _client_to_server_position(document, params.position)
     result = []
     for line, column, length in references(
         document.source,
-        params.position.line,
-        params.position.character,
+        pos.line,
+        pos.character,
         include_declaration=params.context.include_declaration,
     ):
         result.append(
             types.Location(
-                uri=params.text_document.uri,
-                range=types.Range(
-                    start=types.Position(line=line, character=column),
-                    end=types.Position(line=line, character=column + length),
-                ),
+                uri=document.uri,
+                range=_span_range(document, line, column, length),
             )
         )
     return result
@@ -720,8 +764,9 @@ def completion(ls: LanguageServer, params: types.CompletionParams) -> types.Comp
         'function': types.CompletionItemKind.Function,
     }
     document = ls.workspace.get_text_document(params.text_document.uri)
+    pos = _client_to_server_position(document, params.position)
     doc = parse_document(document.source)
-    items = completions_at(doc, params.position.line, params.position.character)
+    items = completions_at(doc, pos.line, pos.character)
     return types.CompletionList(
         is_incomplete=False,
         items=[
@@ -752,16 +797,11 @@ def document_formatting(ls: LanguageServer, params: types.DocumentFormattingPara
     if formatted == document.source:
         return []
 
-    lines = document.source.split('\n')
-    final_line = lines[-1]
-    if final_line.endswith('\r'):
-        final_line = final_line[:-1]
-    utf16_end = len(final_line.encode('utf-16-le')) // 2
     return [
         types.TextEdit(
             range=types.Range(
                 start=types.Position(line=0, character=0),
-                end=types.Position(line=len(lines) - 1, character=utf16_end),
+                end=_document_end(document),
             ),
             new_text=formatted,
         )
